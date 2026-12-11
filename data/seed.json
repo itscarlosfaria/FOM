@@ -1,0 +1,50 @@
+{
+  "stations": [
+    {
+      "id": "hosp-placentia",
+      "name": "UCI Health Placentia-Linda",
+      "kind": "hospital",
+      "place": "1301 N Rose Dr",
+      "lat": 33.886559,
+      "lng": -117.8432499
+    },
+    {
+      "id": "fs-brea-1",
+      "name": "Brea Station 1",
+      "kind": "fire",
+      "place": "555 N Berry St",
+      "lat": 33.9271765,
+      "lng": -117.9067385
+    },
+    {
+      "id": "fs-brea-3",
+      "name": "Brea Station 3",
+      "kind": "fire",
+      "place": "2600 E Santa Fe Rd",
+      "lat": 33.924214,
+      "lng": -117.8638
+    }
+  ],
+  "devices": [
+    {
+      "id": "1001",
+      "name": "Truck 1",
+      "station_id": "fs-brea-1"
+    },
+    {
+      "id": "1002",
+      "name": "Truck 2",
+      "station_id": "fs-brea-1"
+    },
+    {
+      "id": "2001",
+      "name": "Medic 3",
+      "station_id": "fs-brea-3"
+    },
+    {
+      "id": "3001",
+      "name": "Ambulance 7",
+      "station_id": "hosp-placentia"
+    }
+  ]
+}
