@@ -48,7 +48,7 @@ def main() -> int:
     parser.add_argument("--base-url", default=DEFAULT_URL)
     parser.add_argument("--device-id", default="1001", help="Unique device ID")
     parser.add_argument("--name", default="Truck 1", help="Friendly label for logs")
-    parser.add_argument("--every", type=float, default=2.0, help="Seconds between fixes")
+    parser.add_argument("--every", type=float, default=5.0, help="Seconds between fixes")
     args = parser.parse_args()
 
     lat, lon = HOME_LAT, HOME_LNG

@@ -2,33 +2,54 @@
 
 Devices report location here. Project SLOC (and later AWS) read the
 fleet snapshot from /api/fleet.
+
+High-frequency GPS (about every 5s) is handled by:
+  1. UPSERT into device_latest for fast live reads
+  2. APPEND into location_history for SQL / trails
+  3. Background prune of history past the retention window
 """
 
 from __future__ import annotations
 
+import sqlite3
+import threading
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Optional
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 import db
 
 OFFLINE_AFTER_SECONDS = 60
+PRUNE_EVERY_SECONDS = 300
+
+
+def _prune_loop() -> None:
+    try:
+        deleted = db.prune_history()
+        if deleted:
+            print(f"prune removed {deleted} old history rows")
+    except Exception as exc:  # noqa: BLE001 — keep the timer alive
+        print(f"prune failed: {exc}")
+    timer = threading.Timer(PRUNE_EVERY_SECONDS, _prune_loop)
+    timer.daemon = True
+    timer.start()
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     db.init_db()
+    _prune_loop()
     yield
 
 
 app = FastAPI(
     title="FOM",
     description="Fleet Operations Manager — device GPS ingest and app API",
-    version="0.1.0",
+    version="0.2.0",
     lifespan=lifespan,
 )
 app.add_middleware(
@@ -50,20 +71,17 @@ class LocationIn(BaseModel):
     fix_quality: Optional[str] = Field(default=None, examples=["gps"])
 
 
+class SqlIn(BaseModel):
+    sql: str = Field(..., examples=["SELECT * FROM v_fleet"])
+    limit: int = Field(default=100, ge=1, le=1000)
+
+
 def utc_now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def parse_ts(value: str | None) -> datetime | None:
-    if not value:
-        return None
-    try:
-        ts = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    if ts.tzinfo is None:
-        ts = ts.replace(tzinfo=timezone.utc)
-    return ts
+    return db.parse_ts(value)
 
 
 def with_online(device: dict) -> dict:
@@ -103,6 +121,21 @@ def device(device_id: str) -> dict:
     return with_online(found)
 
 
+@app.get("/api/devices/{device_id}/history")
+def device_history(
+    device_id: str,
+    since: Optional[str] = None,
+    limit: int = Query(default=500, ge=1, le=5000),
+) -> dict:
+    """Recent GPS trail for one device (from location_history)."""
+    if not db.device_exists(device_id):
+        raise HTTPException(status_code=404, detail="Unknown device.")
+    if since and parse_ts(since) is None:
+        raise HTTPException(status_code=400, detail="Bad since timestamp.")
+    rows = db.list_history(device_id, since=since, limit=limit)
+    return {"device_id": device_id, "count": len(rows), "points": rows}
+
+
 @app.post("/api/devices/{device_id}/location")
 def report_location(device_id: str, body: LocationIn) -> dict:
     """Device uplink: unique ID + GPS. Name/station are already registered."""
@@ -113,7 +146,7 @@ def report_location(device_id: str, body: LocationIn) -> dict:
     if parse_ts(timestamp) is None:
         raise HTTPException(status_code=400, detail="Bad timestamp.")
 
-    location_id = db.insert_location(
+    result = db.insert_location(
         device_id=device_id,
         timestamp=timestamp,
         lat=body.lat,
@@ -124,9 +157,10 @@ def report_location(device_id: str, body: LocationIn) -> dict:
     )
     print(
         f"gps {device_id} -> ({body.lat}, {body.lon}) "
-        f"speed={body.speed} heading={body.heading}"
+        f"speed={body.speed} heading={body.heading} "
+        f"history={result['stored_history']}"
     )
-    return {"ok": True, "id": location_id, "device_id": device_id}
+    return {"ok": True, **result}
 
 
 @app.get("/api/fleet")
@@ -140,6 +174,23 @@ def fleet() -> dict:
     }
 
 
+@app.get("/api/db/stats")
+def database_stats() -> dict:
+    """Row counts and retention settings — useful while load-testing."""
+    return db.db_stats()
+
+
+@app.post("/api/db/sql")
+def database_sql(body: SqlIn) -> dict:
+    """Run a read-only SQL query against the local database."""
+    try:
+        return db.run_sql(body.sql, limit=body.limit)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except sqlite3.Error as exc:
+        raise HTTPException(status_code=400, detail=f"SQL error: {exc}") from exc
+
+
 if __name__ == "__main__":
     import uvicorn
 
@@ -147,4 +198,6 @@ if __name__ == "__main__":
     print("FOM server at http://127.0.0.1:8787")
     print("  POST /api/devices/{id}/location  — device GPS ingest")
     print("  GET  /api/fleet                  — main app snapshot")
+    print("  GET  /api/db/stats               — row counts / retention")
+    print("  POST /api/db/sql                 — read-only SQL")
     uvicorn.run(app, host="127.0.0.1", port=8787)
